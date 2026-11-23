@@ -4,6 +4,13 @@ const $ = (id) => document.getElementById(id);
 let selected = null;
 let lastActual = null;
 
+// 分段视图状态
+let meta = { per_segment: 128, segment_count: 0, block_count: 0 };
+let currentSegment = 0;
+let segmentData = null;
+let refreshing = false;       // 合并刷新，避免请求堆积
+let refreshToken = 0;         // 过期响应保护：切段后丢弃旧响应
+
 async function api(path, options = {}) {
   const resp = await fetch(path, {
     headers: { "Content-Type": "application/json" },
@@ -27,32 +34,74 @@ function fmt(n) {
   return Number(n).toLocaleString("en-US");
 }
 
-function renderGrid(blocks) {
+function segmentOfBlock(index) {
+  return Math.floor(index / meta.per_segment);
+}
+
+function renderGrid(seg) {
   const grid = $("grid");
+  const blocks = seg.blocks;
   if (grid.children.length !== blocks.length) {
     grid.innerHTML = "";
-    blocks.forEach((state, i) => {
+    blocks.forEach((state, k) => {
+      const index = seg.start_block + k;
       const cell = document.createElement("div");
       cell.className = `cell ${state}`;
-      cell.textContent = i;
-      cell.title = `块 ${i}：${state}`;
-      cell.addEventListener("click", () => selectBlock(i));
+      cell.textContent = index;
+      cell.title = `块 ${index}：${state}`;
+      cell.dataset.index = index;
+      cell.addEventListener("click", () => selectBlock(index));
       grid.appendChild(cell);
     });
+  }
+  blocks.forEach((state, k) => {
+    const index = seg.start_block + k;
+    const cell = grid.children[k];
+    cell.className = `cell ${state}${index === selected ? " selected" : ""}`;
+    cell.title = `块 ${index}：${state}`;
+  });
+}
+
+function renderSegmentInfo(seg) {
+  $("seg-info").textContent =
+    `段 ${seg.segment + 1} / ${seg.segment_count}：块 ${seg.start_block}–${seg.end_block - 1}` +
+    `（共 ${seg.blocks.length} 块，全盘 ${seg.block_count} 块 × 4 KiB）`;
+  $("btn-prev-seg").disabled = seg.segment <= 0;
+  $("btn-next-seg").disabled = seg.segment >= seg.segment_count - 1;
+
+  const errBox = $("seg-error");
+  if (seg.errors && seg.errors.length) {
+    errBox.hidden = false;
+    errBox.textContent =
+      "读盘失败块（下次刷新自动重试）：" +
+      seg.errors.map((e) => `#${e.index} ${e.message}`).join("；");
   } else {
-    blocks.forEach((state, i) => {
-      const cell = grid.children[i];
-      cell.className = `cell ${state}${i === selected ? " selected" : ""}`;
-      cell.title = `块 ${i}：${state}`;
-    });
+    errBox.hidden = true;
+    errBox.textContent = "";
+  }
+}
+
+async function loadSegment(segIndex, { quiet = false } = {}) {
+  if (meta.segment_count === 0) return;
+  const target = Math.min(Math.max(segIndex, 0), meta.segment_count - 1);
+  const token = ++refreshToken;
+  currentSegment = target;
+  try {
+    const seg = await api(`/api/segments/${target}`);
+    if (token !== refreshToken) return; // 已切到别的段，丢弃过期响应
+    segmentData = seg;
+    renderSegmentInfo(seg);
+    renderGrid(seg);
+  } catch (err) {
+    if (!quiet) log(`段 ${target} 刷新失败：${err.message}`, "warn");
   }
 }
 
 async function selectBlock(i) {
   selected = i;
   $("sel-index").textContent = i;
-  [...$("grid").children].forEach((c, j) =>
-    c.classList.toggle("selected", j === i)
+  [...$("grid").children].forEach((c) =>
+    c.classList.toggle("selected", Number(c.dataset.index) === i)
   );
   await refreshBlockDetail();
 }
@@ -71,47 +120,73 @@ async function refreshBlockDetail() {
 }
 
 async function refresh() {
-  let status;
+  if (refreshing) return; // 上一轮还没结束就跳过本轮，保证持续写入下也能完成
+  refreshing = true;
   try {
-    status = await api("/api/status");
-  } catch (err) {
-    log(`状态刷新失败：${err.message}`, "warn");
+    let status;
+    try {
+      status = await api("/api/status"); // 轻量：不含逐块状态，不扫整盘
+    } catch (err) {
+      log(`状态刷新失败：${err.message}`, "warn");
+      return;
+    }
+    meta = status.segments;
+    $("seg-size").textContent = meta.per_segment;
+
+    const s = status.stats;
+    $("f-path").textContent = s.path;
+    $("f-capacity").textContent = `${fmt(s.capacity_bytes)} B`;
+    $("f-actual").textContent = `${fmt(s.actual_bytes)} B`;
+
+    const r = status.reclaim;
+    $("f-reclaimed").textContent = `${fmt(r.reclaimed_bytes)} B`;
+    const denom = r.total_blocks || 1;
+    const pct = Math.round((r.scanned_blocks / denom) * 100);
+    $("bar-fill").style.width = `${pct}%`;
+    $("progress-text").textContent =
+      `${r.scanned_blocks} / ${r.total_blocks} 块（${pct}%），打洞 ${r.punched_blocks}`;
+    $("r-scanned").textContent = r.scanned_blocks;
+    $("r-punched").textContent = r.punched_blocks;
+    $("r-skipped").textContent = r.skipped_data_blocks;
+    $("r-before-after").textContent =
+      `${fmt(r.actual_bytes_before)} / ${fmt(r.actual_bytes_now)}`;
+    $("r-error").textContent = r.error || "-";
+
+    let stateText = "空闲";
+    if (r.running) stateText = r.cancel_requested ? "正在停止…" : "回收进行中…";
+    else if (r.finished) stateText = r.cancel_requested ? "已中断（已打的洞保留）" : "回收完成";
+    $("reclaim-state").textContent = stateText;
+    $("btn-start").disabled = r.running;
+    $("btn-cancel").disabled = !r.running;
+
+    if (lastActual !== null && lastActual !== s.actual_bytes) {
+      const delta = s.actual_bytes - lastActual;
+      log(`宿主实占变化：${fmt(lastActual)} → ${fmt(s.actual_bytes)} B（${delta > 0 ? "+" : ""}${fmt(delta)}）`);
+    }
+    lastActual = s.actual_bytes;
+
+    // 只取当前段（缓存命中时未变块不读盘）
+    if (currentSegment >= meta.segment_count) currentSegment = meta.segment_count - 1;
+    await loadSegment(currentSegment, { quiet: true });
+  } finally {
+    refreshing = false;
+  }
+}
+
+async function jumpToBlock() {
+  const raw = $("jump-input").value.trim();
+  if (raw === "") return;
+  const index = Number(raw);
+  if (!Number.isInteger(index) || index < 0 || index >= meta.block_count) {
+    log(`块号越界：合法范围 0..${meta.block_count - 1}`, "warn");
     return;
   }
-  const s = status.stats;
-  $("f-path").textContent = s.path;
-  $("f-capacity").textContent = `${fmt(s.capacity_bytes)} B`;
-  $("f-actual").textContent = `${fmt(s.actual_bytes)} B`;
-  $("block-count").textContent = s.block_count;
-
-  const r = status.reclaim;
-  $("f-reclaimed").textContent = `${fmt(r.reclaimed_bytes)} B`;
-  const denom = r.total_blocks || 1;
-  const pct = Math.round((r.scanned_blocks / denom) * 100);
-  $("bar-fill").style.width = `${pct}%`;
-  $("progress-text").textContent =
-    `${r.scanned_blocks} / ${r.total_blocks} 块（${pct}%），打洞 ${r.punched_blocks}`;
-  $("r-scanned").textContent = r.scanned_blocks;
-  $("r-punched").textContent = r.punched_blocks;
-  $("r-skipped").textContent = r.skipped_data_blocks;
-  $("r-before-after").textContent =
-    `${fmt(r.actual_bytes_before)} / ${fmt(r.actual_bytes_now)}`;
-  $("r-error").textContent = r.error || "-";
-
-  let stateText = "空闲";
-  if (r.running) stateText = r.cancel_requested ? "正在停止…" : "回收进行中…";
-  else if (r.finished) stateText = r.cancel_requested ? "已中断（已打的洞保留）" : "回收完成";
-  $("reclaim-state").textContent = stateText;
-  $("btn-start").disabled = r.running;
-  $("btn-cancel").disabled = !r.running;
-
-  renderGrid(status.blocks);
-
-  if (lastActual !== null && lastActual !== s.actual_bytes) {
-    const delta = s.actual_bytes - lastActual;
-    log(`宿主实占变化：${fmt(lastActual)} → ${fmt(s.actual_bytes)} B（${delta > 0 ? "+" : ""}${fmt(delta)}）`);
+  const seg = segmentOfBlock(index);
+  if (seg !== currentSegment || segmentData === null) {
+    await loadSegment(seg);
   }
-  lastActual = s.actual_bytes;
+  await selectBlock(index);
+  log(`跳转到块 ${index}（段 ${seg + 1}/${meta.segment_count}）`);
 }
 
 async function busy(fn, okMsg) {
@@ -124,6 +199,20 @@ async function busy(fn, okMsg) {
     log(err.message, "warn");
   }
 }
+
+$("btn-prev-seg").addEventListener("click", () =>
+  loadSegment(currentSegment - 1).then(() => log(`切换到段 ${currentSegment + 1}`))
+);
+$("btn-next-seg").addEventListener("click", () =>
+  loadSegment(currentSegment + 1).then(() => log(`切换到段 ${currentSegment + 1}`))
+);
+$("btn-refresh").addEventListener("click", () =>
+  loadSegment(currentSegment).then(() => log("已手动刷新当前段"))
+);
+$("btn-jump").addEventListener("click", jumpToBlock);
+$("jump-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") jumpToBlock();
+});
 
 $("btn-start").addEventListener("click", () =>
   busy(async () => {
@@ -170,5 +259,7 @@ $("btn-write-hex").addEventListener("click", () =>
   })
 );
 
-refresh().then(() => log("页面就绪，镜像已加载"));
-setInterval(refresh, 1000);
+refresh().then(() => log("页面就绪，镜像已加载（仅按段刷新，不再扫整盘）"));
+setInterval(() => {
+  if ($("auto-refresh").checked) refresh();
+}, 1000);

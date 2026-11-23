@@ -20,6 +20,7 @@ _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 _CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8"}
 
 _BLOCK_RE = re.compile(r"^/api/blocks/(\d+)(/read|/write|/write-pattern/(zero|data))?$")
+_SEGMENT_RE = re.compile(r"^/api/segments/(\d+)$")
 
 
 def create_wsgi_app(core: ApiCore):
@@ -55,6 +56,9 @@ def _route(environ, method: str, path: str, core: ApiCore):
         )
     if path == "/api/status" and method == "GET":
         return _json(core.status()), 200, "application/json"
+    seg_match = _SEGMENT_RE.match(path)
+    if seg_match and method == "GET":
+        return _json(core.get_segment(int(seg_match.group(1)))), 200, "application/json"
     if path == "/api/reclaim/start" and method == "POST":
         return _json(core.reclaim_start()), 200, "application/json"
     if path == "/api/reclaim/cancel" and method == "POST":
@@ -99,7 +103,12 @@ def _serve_static(name: str) -> bytes:
 
 
 def _reason(code: int) -> str:
-    return {200: "OK", 400: "Bad Request", 404: "Not Found", 500: "Internal Server Error"}.get(code, "OK")
+    return {
+        200: "OK",
+        400: "Bad Request",
+        404: "Not Found",
+        500: "Internal Server Error",
+    }.get(code, "OK")
 
 
 def main() -> None:

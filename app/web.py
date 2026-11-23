@@ -40,6 +40,10 @@ def create_app(image_path: str | None = None, block_count: int = DEFAULT_BLOCK_C
     def status():
         return jsonify(core.status())
 
+    @app.get("/api/segments/<int:segment>")
+    def get_segment(segment):
+        return jsonify(core.get_segment(segment))
+
     @app.get("/api/blocks/<int:index>")
     def get_block(index: int):
         return jsonify(core.get_block(index))

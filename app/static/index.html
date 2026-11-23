@@ -23,6 +23,7 @@
   <span><i class="sw hole"></i>空洞 hole（不占空间）</span>
   <span><i class="sw zero"></i>写过的零块 zero（可回收）</span>
   <span><i class="sw data"></i>非零块 data</span>
+  <span><i class="sw error"></i>读盘失败 error（下次刷新自动重试）</span>
 </section>
 
 <section class="panel">
@@ -46,7 +47,22 @@
 </section>
 
 <section class="panel">
-  <h2>块布局（点击任一块查看 / 读写，共 <span id="block-count">0</span> 块 × 4 KiB）</h2>
+  <h2>块布局 — 按 <span id="seg-size">128</span> 块分段，末段只含剩余块</h2>
+  <div class="row seg-bar">
+    <button id="btn-prev-seg">上一段</button>
+    <span id="seg-info" class="state mono">-</span>
+    <button id="btn-next-seg">下一段</button>
+    <span class="seg-spacer"></span>
+    <label class="jump">跳到块号
+      <input id="jump-input" type="number" min="0" step="1" placeholder="块号" />
+    </label>
+    <button id="btn-jump">跳转</button>
+    <button id="btn-refresh">刷新当前段</button>
+    <label class="jump auto">
+      <input id="auto-refresh" type="checkbox" checked /> 每秒自动刷新（仅当前段）
+    </label>
+  </div>
+  <div id="seg-error" class="seg-error mono small" hidden></div>
   <div id="grid" class="grid"></div>
 </section>
 

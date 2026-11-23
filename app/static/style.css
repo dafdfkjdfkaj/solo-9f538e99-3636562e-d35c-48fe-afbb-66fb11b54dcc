@@ -2,6 +2,7 @@
   --hole: #9aa5b1;
   --zero: #d9822b;
   --data: #2f6fdb;
+  --error: #b42318;
   --bg: #f5f7fa;
   --panel: #ffffff;
   --line: #d8dee4;
@@ -33,6 +34,7 @@ header h1 { font-size: 20px; margin: 0 0 6px; }
 .sw.hole { background: var(--hole); }
 .sw.zero { background: var(--zero); }
 .sw.data { background: var(--data); }
+.sw.error { background: var(--error); }
 .panel {
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
   padding: 16px 18px; margin-bottom: 16px;
@@ -65,8 +67,25 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .cell.hole { background: var(--hole); }
 .cell.zero { background: var(--zero); }
 .cell.data { background: var(--data); }
+.cell.error {
+  background: repeating-linear-gradient(
+    45deg, var(--error), var(--error) 4px, #7a1710 4px, #7a1710 8px
+  );
+}
 .cell.selected { outline: 3px solid #102a43; outline-offset: 1px; }
 .cell:hover { transform: scale(1.12); }
+.seg-bar { gap: 8px; }
+.seg-spacer { flex: 1; }
+.jump { font-size: 13px; color: #52606d; display: inline-flex; align-items: center; gap: 6px; }
+.jump input[type="number"] {
+  width: 90px; padding: 6px 8px; border: 1px solid var(--line);
+  border-radius: 6px; font-family: ui-monospace, monospace;
+}
+.jump.auto { gap: 4px; }
+.seg-error {
+  background: #fef3f2; color: var(--err); border: 1px solid #fda29b;
+  border-radius: 6px; padding: 8px 10px; margin-bottom: 10px;
+}
 textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px;
   padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 10px; }
 .block-view { border-top: 1px solid #eef1f4; padding-top: 10px; font-size: 13px; }

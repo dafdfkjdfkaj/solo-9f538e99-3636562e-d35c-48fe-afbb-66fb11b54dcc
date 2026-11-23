@@ -13,6 +13,10 @@
 * 每个 4KiB 块有一把锁：打洞前在锁内再次校验该块仍为全零，
   与并发写互斥。判零之后若该块被写入非零数据，重检会失败、跳过打洞，
   新数据绝不会被抹掉。
+* 每个块带一个单调递增的版本号：任何改变盘上内容/布局的操作
+  （write_block、回收打洞）都在块锁内把版本 +1。段缓存只比对版本就能
+  判断“未变的块无需重新读盘”，且版本读取与状态读取走同一把锁，
+  不会出现版本与状态错位。
 """
 from __future__ import annotations
 
@@ -83,6 +87,8 @@ class DiskImage:
             )
         # 每块一把锁，写与打洞互斥；读用共享信号量
         self._block_locks = [threading.Lock() for _ in range(block_count)]
+        # 每块一个单调版本号：仅在块锁内递增（写 / 打洞）
+        self._block_versions = [0] * block_count
 
     def close(self) -> None:
         try:
@@ -126,20 +132,33 @@ class DiskImage:
             raise ValueError(f"写入数据必须恰好为 {BLOCK_SIZE} 字节")
         with self._block_locks[index]:
             os.pwrite(self._fd, bytes(data), index * BLOCK_SIZE)
+            self._block_versions[index] += 1
+
+    def block_version(self, index: int) -> int:
+        """返回块当前版本号。版本只在块锁内变化，读取也取锁，保证与状态一致。"""
+        self._check_index(index)
+        with self._block_locks[index]:
+            return self._block_versions[index]
 
     def block_state(self, index: int) -> str:
         """返回 hole / zero / data。判定与打洞走同一把块锁。"""
+        return self.read_block_state(index)[0]
+
+    def read_block_state(self, index: int) -> tuple[str, int]:
+        """在块锁内一次性返回 (状态, 版本)。
+
+        锁覆盖“定位空洞 + 读内容”整个判定过程，因此拿到的状态与版本
+        一定对应同一个盘上时点，段缓存可据此安全地跳过未变块。
+        """
         self._check_index(index)
         off = index * BLOCK_SIZE
         with self._block_locks[index]:
             if not _is_allocated(self._fd, off):
-                return STATE_HOLE
-            data = os.pread(self._fd, BLOCK_SIZE, off)
-            return STATE_ZERO if data == b"\x00" * BLOCK_SIZE else STATE_DATA
-
-    def snapshot(self) -> dict:
-        """供网页展示的整盘快照（状态 + 容量/实占）。"""
-        return {"stats": self.stats(), "blocks": [self.block_state(i) for i in range(self.block_count)]}
+                state = STATE_HOLE
+            else:
+                data = os.pread(self._fd, BLOCK_SIZE, off)
+                state = STATE_ZERO if data == b"\x00" * BLOCK_SIZE else STATE_DATA
+            return state, self._block_versions[index]
 
     # -- 回收扫描 -----------------------------------------------------------
     def reclaim(
@@ -196,6 +215,9 @@ class DiskImage:
                         event = {"index": index, "state": STATE_HOLE, "actual_bytes": self.actual_bytes()}
                     elif os.pread(self._fd, BLOCK_SIZE, off) == b"\x00" * BLOCK_SIZE:
                         punch_hole(self._fd, off, BLOCK_SIZE)
+                        # 打洞改变了块的盘上布局（已分配 → 空洞），版本推进，
+                        # 段缓存据此使旧状态失效
+                        self._block_versions[index] += 1
                         punch_count += 1
                         if punch_count % FSYNC_EVERY_PUNCHES == 0:
                             os.fsync(self._fd)

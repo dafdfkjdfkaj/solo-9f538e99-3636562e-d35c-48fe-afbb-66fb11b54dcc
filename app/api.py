@@ -6,6 +6,7 @@ import binascii
 from .constants import BLOCK_SIZE
 from .disk import DiskImage
 from .reclaim import ReclaimManager
+from .segments import SegmentCache, segment_span, segment_of_block
 
 
 class ApiError(Exception):
@@ -19,12 +20,26 @@ class ApiCore:
     def __init__(self, disk: DiskImage):
         self.disk = disk
         self.manager = ReclaimManager(disk)
+        # 段缓存：最多 4 段；块版本号机制保证写入/打洞后旧缓存自动失效，
+        # 无需在写路径上主动清理
+        self.segments = SegmentCache(disk)
 
     # -- GET /api/status ----------------------------------------------------
     def status(self) -> dict:
-        snap = self.disk.snapshot()
-        snap["reclaim"] = self.manager.state()
-        return snap
+        # 只返回容量/实占与回收任务状态，不再逐块扫整盘
+        return {
+            "stats": self.disk.stats(),
+            "reclaim": self.manager.state(),
+            "segments": self.segments.meta(),
+        }
+
+    # -- GET /api/segments/<s> ---------------------------------------------
+    def get_segment(self, segment: int) -> dict:
+        try:
+            segment_span(segment, self.disk.block_count, self.segments.per_segment)
+        except IndexError as exc:
+            raise ApiError(404, str(exc))
+        return self.segments.refresh(segment)
 
     # -- GET /api/blocks/<i> ------------------------------------------------
     def get_block(self, index: int) -> dict:
@@ -33,6 +48,7 @@ class ApiCore:
         return {
             "index": index,
             "state": self.disk.block_state(index),
+            "segment": segment_of_block(index, self.segments.per_segment),
             "hex": data.hex(),
             "ascii_preview": _ascii_preview(data),
         }

@@ -343,7 +343,11 @@ class TestApiCore(TempImageTestCase):
     def test_status_and_block_read(self):
         status = self.core.status()
         self.assertEqual(status["stats"]["block_count"], 16)
-        self.assertEqual(len(status["blocks"]), 16)
+        # 状态接口不再逐块扫整盘，逐块信息改由段接口提供
+        self.assertNotIn("blocks", status)
+        self.assertEqual(status["segments"]["block_count"], 16)
+        seg = self.core.get_segment(0)
+        self.assertEqual(len(seg["blocks"]), 16)  # 末段只含剩余块
         self.assertEqual(status["reclaim"]["running"], False)
         info = self.core.read_block(4)  # 16 块镜像：4..7 为写过的零块
         self.assertEqual(info["state"], STATE_ZERO)
@@ -402,6 +406,15 @@ class TestApiCore(TempImageTestCase):
         code, body = call("GET", "/api/status")
         self.assertEqual(code, 200)
         self.assertEqual(body["stats"]["block_count"], 16)
+        self.assertNotIn("blocks", body)
+
+        code, body = call("GET", "/api/segments/0")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(body["blocks"]), 16)
+        self.assertEqual(body["blocks"][4], STATE_ZERO)
+
+        code, body = call("GET", "/api/segments/99")
+        self.assertEqual(code, 404)
 
         code, body = call("GET", "/api/blocks/4")
         self.assertEqual(code, 200)
